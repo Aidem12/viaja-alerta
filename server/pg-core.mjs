@@ -1,5 +1,5 @@
 
-import { loadEducationalContent } from './pg-state.mjs';
+import { loadEducationalContent, contentVersion } from './pg-state.mjs';
 import { getPosts } from './pg-forum.mjs';
 import { getProgress } from './pg-progress.mjs';
 import { getReports } from './pg-reports.mjs';
@@ -27,7 +27,7 @@ function visibleUser(user) {
 }
 
 // Equivalente PostgreSQL de publicState() en core.mjs.
-export async function publicState(user = null) {
+export async function publicState(user = null, confirmedContent = null) {
   const isAdmin = user?.role === 'admin';
 
   const [
@@ -38,7 +38,7 @@ export async function publicState(user = null) {
     users,
     metrics
   ] = await Promise.all([
-    loadEducationalContent(),
+    confirmedContent ?? loadEducationalContent(),
     getPosts(),
     user ? getProgress(user) : Promise.resolve({}),
     isAdmin ? getReports(user) : Promise.resolve([]),
@@ -50,6 +50,7 @@ export async function publicState(user = null) {
 
   return {
     ...educational,
+    ...(isAdmin ? { contentVersion: contentVersion(educational) } : {}),
     posts,
     reports,
     users,

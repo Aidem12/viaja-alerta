@@ -1,23 +1,24 @@
 
+import { createHash } from 'node:crypto';
 import { pool } from './db.mjs';
 
-export async function loadEducationalContent() {
-  const [
-    siteResult,
-    modulesResult,
-    situationsResult,
-    optionsResult,
-    tipsResult
-  ] = await Promise.all([
-    pool.query('SELECT * FROM site_settings WHERE id = 1'),
-    pool.query('SELECT * FROM modules ORDER BY id'),
-    pool.query('SELECT * FROM situations ORDER BY id'),
-    pool.query(
-      `SELECT * FROM situation_options
-       ORDER BY situation_id, option_index`
-    ),
-    pool.query('SELECT * FROM tips ORDER BY id')
-  ]);
+export function contentVersion(content) {
+  return createHash('sha256').update(JSON.stringify(content)).digest('hex');
+}
+
+export async function loadEducationalContent(db = pool) {
+  const siteResult = await db.query('SELECT * FROM site_settings WHERE id = 1');
+  const modulesResult = await db.query('SELECT * FROM modules ORDER BY id');
+  const situationsResult = await db.query(
+    `SELECT s.*, COALESCE(options.items, '[]') AS options
+     FROM situations s
+     LEFT JOIN (
+       SELECT situation_id, json_agg(o ORDER BY option_index) AS items
+       FROM situation_options o GROUP BY situation_id
+     ) options ON options.situation_id = s.id
+     ORDER BY s.id`
+  );
+  const tipsResult = await db.query('SELECT * FROM tips ORDER BY id');
 
   const siteRow = siteResult.rows[0];
 
@@ -45,8 +46,8 @@ export async function loadEducationalContent() {
     where: s.location,
     img: s.image_url,
     q: s.question,
-    opts: optionsResult.rows
-      .filter(o => o.situation_id === s.id)
+    youtubeUrl: s.youtube_url ?? null,
+    opts: s.options
       .map(o => ({
         text: o.option_text,
         good: o.is_correct,

@@ -1,5 +1,6 @@
 
 import { pool } from './db.mjs';
+import { loadEducationalContent } from './pg-state.mjs';
 import { publicState } from './pg-core.mjs';
 import { syncEducationalContent } from './pg-educational-admin.mjs';
 
@@ -58,6 +59,7 @@ export async function adminSync(admin, payload) {
   }
 
   const client = await pool.connect();
+  let confirmedContent;
 
   try {
     await client.query('BEGIN');
@@ -89,12 +91,10 @@ export async function adminSync(admin, payload) {
 
     // Consultar y bloquear los usuarios existentes.
     const existingUsers = await client.query(
-      'SELECT id FROM users ORDER BY id FOR UPDATE'
+      'SELECT id, role FROM users ORDER BY id FOR UPDATE'
     );
 
-    const existingIds = new Set(
-      existingUsers.rows.map(row => row.id)
-    );
+    const roles = new Map(existingUsers.rows.map(row => [row.id, row.role]));
 
     // Por seguridad, esta versión no elimina cuentas.
     if (
@@ -108,14 +108,14 @@ export async function adminSync(admin, payload) {
     }
 
     if (
-      users.some(user => !existingIds.has(user.id))
+      users.some(user => !roles.has(user.id))
     ) {
       fail('La lista contiene usuarios inexistentes.');
     }
 
     // Actualizar los roles.
     for (const user of users) {
-      if (user.id === admin.id) {
+      if (user.id === admin.id || user.role === roles.get(user.id)) {
         continue;
       }
 
@@ -129,15 +129,13 @@ export async function adminSync(admin, payload) {
 
     // Verificar que los reportes enviados existen.
     const existingReports = await client.query(
-      'SELECT id FROM reports ORDER BY id FOR UPDATE'
+      'SELECT id, status FROM reports ORDER BY id FOR UPDATE'
     );
 
-    const reportIds = new Set(
-      existingReports.rows.map(row => row.id)
-    );
+    const statuses = new Map(existingReports.rows.map(row => [row.id, row.status]));
 
     if (
-      reports.some(report => !reportIds.has(report.id))
+      reports.some(report => !statuses.has(report.id))
     ) {
       fail('La lista contiene reportes inexistentes.');
     }
@@ -145,7 +143,7 @@ export async function adminSync(admin, payload) {
     // Conservar el comportamiento original:
     // solo cambiar el estado cuando se marca "revisado".
     for (const report of reports) {
-      if (report.status === 'revisado') {
+      if (report.status === 'revisado' && statuses.get(report.id) !== 'revisado') {
         await client.query(
           `UPDATE reports
            SET status = 'revisado'
@@ -155,6 +153,7 @@ export async function adminSync(admin, payload) {
       }
     }
 
+    confirmedContent = await loadEducationalContent(client);
     await client.query('COMMIT');
 
   } catch (error) {
@@ -166,5 +165,5 @@ export async function adminSync(admin, payload) {
   }
 
   // Recuperar el estado después de confirmar los cambios.
-  return publicState(admin);
+  return publicState(admin, confirmedContent);
 }

@@ -1,4 +1,7 @@
 
+import { youtubeEmbedUrl } from '../shared/youtube.mjs';
+import { isDeepStrictEqual } from 'node:util';
+import { loadEducationalContent, contentVersion } from './pg-state.mjs';
 import { pool } from './db.mjs';
 
 // ============================================================
@@ -37,7 +40,7 @@ function optional(value, name, max) {
   return value.trim();
 }
 
-function validList(value, name, max) {
+function validList(value, name, max = Infinity) {
   if (!Array.isArray(value) || value.length > max) {
     fail(`Lista inválida: ${name}`);
   }
@@ -149,10 +152,11 @@ export async function syncEducationalContent(
       700
     ),
 
+    youtubeUrl: s.youtubeUrl,
     opts: validList(
       s?.opts,
       'opciones',
-      8
+      32768 // option_index es smallint y comienza en cero.
     ).map(o => ({
       text: required(
         o?.text,
@@ -260,90 +264,37 @@ export async function syncEducationalContent(
     // varias operaciones simultáneas sobre el mismo client.
     // --------------------------------------------------------
 
-    const existing = [
-      await client.query(
-        'SELECT id FROM modules'
-      ),
-
-      await client.query(
-        'SELECT id FROM situations'
-      ),
-
-      await client.query(
-        'SELECT id FROM tips'
-      ),
-
-      await client.query(
-        `SELECT situation_id, option_index
-         FROM situation_options`
-      )
-    ];
-
-    // --------------------------------------------------------
-    // 9. Verificar que no se eliminen registros existentes
-    // --------------------------------------------------------
-
-    const suppliedModules = new Set(
-      modules.map(m => m.id)
-    );
-
-    const suppliedSituations = new Map(
-      situations.map(s => [s.id, s])
-    );
-
-    const suppliedTips = new Set(
-      tips.map(t => t.id)
-    );
-
-    // Proteger módulos.
-    if (
-      existing[0].rows.some(
-        row => !suppliedModules.has(row.id)
-      )
-    ) {
-      fail(
-        'No se permite eliminar módulos existentes.'
-      );
+    const previous = await loadEducationalContent(client);
+    if (payload.contentVersion != null && payload.contentVersion !== contentVersion(previous)) {
+      fail('Otro administrador modificó el contenido. Recarga la página antes de volver a editar.', 409);
     }
-
-    // Proteger situaciones.
-    if (
-      existing[1].rows.some(
-        row => !suppliedSituations.has(row.id)
-      )
-    ) {
-      fail(
-        'No se permite eliminar situaciones existentes.'
-      );
+    function indexById(items) {
+      return new Map(items.map(item => [item.id, item]));
     }
-
-    // Proteger recomendaciones.
-    if (
-      existing[2].rows.some(
-        row => !suppliedTips.has(row.id)
-      )
-    ) {
-      fail(
-        'No se permite eliminar recomendaciones existentes.'
-      );
+    const oldModules = indexById(previous.modules);
+    const oldSituations = indexById(previous.situations);
+    const oldTips = indexById(previous.tips);
+    for (const [old, submitted] of [[oldModules, modules], [oldSituations, situations], [oldTips, tips]]) {
+      const supplied = indexById(submitted);
+      if ([...old.keys()].some(id => !supplied.has(id))) {
+        fail('Actualiza la página o utiliza el botón de eliminación del recurso.');
+      }
     }
-
-    // Proteger opciones de cuestionarios.
-    if (
-      existing[3].rows.some(row => {
-        const situation = suppliedSituations.get(
-          row.situation_id
-        );
-
-        return (
-          !situation ||
-          row.option_index >= situation.opts.length
-        );
-      })
-    ) {
-      fail(
-        'No se permite eliminar opciones existentes.'
-      );
+    for (const situation of situations) {
+      const old = oldSituations.get(situation.id);
+      // Los clientes anteriores omiten el campo. Un valor vacío explícito quita el video.
+      if (situation.youtubeUrl === undefined) {
+        situation.youtubeUrl = old?.youtubeUrl ?? null;
+      } else if (situation.youtubeUrl === null || situation.youtubeUrl === '') {
+        situation.youtubeUrl = null;
+      } else {
+        situation.youtubeUrl = youtubeEmbedUrl(situation.youtubeUrl);
+        if (!situation.youtubeUrl) fail('Introduce un enlace válido de YouTube.');
+      }
+      if (isDeepStrictEqual(situation.opts, old?.opts)) continue;
+      if (!situation.opts.length || situation.opts.filter(option => option.good).length !== 1) {
+        fail('Cada situación debe incluir decisiones y una sola decisión segura.');
+      }
     }
 
     // --------------------------------------------------------
@@ -372,6 +323,7 @@ export async function syncEducationalContent(
     // --------------------------------------------------------
 
     for (const module of modules) {
+      if (isDeepStrictEqual(oldModules.get(module.id), module)) continue;
       await client.query(
         `INSERT INTO modules (
            id,
@@ -399,62 +351,52 @@ export async function syncEducationalContent(
     // --------------------------------------------------------
 
     for (const situation of situations) {
+      if (isDeepStrictEqual(oldSituations.get(situation.id), situation)) continue;
       await client.query(
         `INSERT INTO situations (
            id,
            module_id,
            location,
            image_url,
-           question
+           question,
+           youtube_url
          )
-         VALUES ($1, $2, $3, $4, $5)
+         VALUES ($1, $2, $3, $4, $5, $6)
          ON CONFLICT (id)
          DO UPDATE SET
            module_id = EXCLUDED.module_id,
            location = EXCLUDED.location,
            image_url = EXCLUDED.image_url,
-           question = EXCLUDED.question`,
+           question = EXCLUDED.question,
+           youtube_url = EXCLUDED.youtube_url`,
         [
           situation.id,
           situation.moduleId,
           situation.where,
           situation.img,
-          situation.q
+          situation.q,
+          situation.youtubeUrl
         ]
       );
 
-      for (
-        const [index, option] of situation.opts.entries()
-      ) {
-        await client.query(
-          `INSERT INTO situation_options (
-             situation_id,
-             option_index,
-             option_text,
-             is_correct,
-             consequence,
-             feedback
-           )
-           VALUES ($1, $2, $3, $4, $5, $6)
-           ON CONFLICT (
-             situation_id,
-             option_index
-           )
-           DO UPDATE SET
-             option_text = EXCLUDED.option_text,
-             is_correct = EXCLUDED.is_correct,
-             consequence = EXCLUDED.consequence,
-             feedback = EXCLUDED.feedback`,
-          [
-            situation.id,
-            index,
-            option.text,
-            option.good,
-            option.consequence,
-            option.feedback
-          ]
-        );
-      }
+      if (isDeepStrictEqual(oldSituations.get(situation.id)?.opts, situation.opts)) continue;
+      await client.query(
+        'DELETE FROM situation_options WHERE situation_id = $1 AND option_index >= $2',
+        [situation.id, situation.opts.length]
+      );
+      await client.query(
+        `INSERT INTO situation_options
+           (situation_id, option_index, option_text, is_correct, consequence, feedback)
+         SELECT $1, (position - 1)::smallint, item->>'text', (item->>'good')::boolean,
+                item->>'consequence', item->>'feedback'
+         FROM jsonb_array_elements($2::jsonb) WITH ORDINALITY AS options(item, position)
+         ON CONFLICT (situation_id, option_index) DO UPDATE SET
+           option_text = EXCLUDED.option_text,
+           is_correct = EXCLUDED.is_correct,
+           consequence = EXCLUDED.consequence,
+           feedback = EXCLUDED.feedback`,
+        [situation.id, JSON.stringify(situation.opts)]
+      );
     }
 
     // --------------------------------------------------------
@@ -462,6 +404,7 @@ export async function syncEducationalContent(
     // --------------------------------------------------------
 
     for (const tip of tips) {
+      if (isDeepStrictEqual(oldTips.get(tip.id), tip)) continue;
       await client.query(
         `INSERT INTO tips (
            id,

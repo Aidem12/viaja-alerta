@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { youtubeEmbedUrl } from '../shared/youtube.mjs'
 import type { ReactNode } from 'react'
 import { Label, PageHead, Cta, Photo } from './ui'
 
@@ -73,11 +74,13 @@ function ModuleRunner({ moduleId }: { moduleId: string }) {
       <section className="mx-auto max-w-3xl px-6 py-24">
         <Label>{m.tag}</Label>
         <h1 className="mt-3 font-display text-5xl font-semibold text-night">{m.title}</h1>
+        <p className="mt-3 break-words text-mute">{m.desc}</p>
         <p className="mt-4 text-mute">Este módulo aún no tiene situaciones.</p>
         <a href="#modulos" className="mt-6 inline-block font-semibold text-primary">← Volver a módulos</a>
       </section>
     )
 
+  const video = youtubeEmbedUrl(s.youtubeUrl)
   const score = sits.filter((x) => prog[x.id]).length
   const next = d.modules[d.modules.findIndex((x) => x.id === moduleId) + 1]
   const choice = picked !== null ? s.opts[picked] : null
@@ -91,12 +94,14 @@ function ModuleRunner({ moduleId }: { moduleId: string }) {
           <a href="#modulos" className="text-sm text-white/70 hover:text-signal">← Todos los módulos</a>
           <div className="mt-6 flex flex-wrap items-center justify-between gap-4">
             <Label light>{m.tag} · {m.title}</Label>
-            <div className="flex gap-1.5" aria-label={`Situación ${Math.min(i + 1, sits.length)} de ${sits.length}`}>
+            <div className="flex max-w-full flex-wrap gap-1.5" aria-label={`Situación ${Math.min(i + 1, sits.length)} de ${sits.length}`}>
               {sits.map((x, n) => (
                 <span key={x.id} className={`h-1.5 w-9 rounded-full ${n < i ? 'bg-signal' : n === i && !done ? 'bg-white' : 'bg-white/25'}`} />
               ))}
             </div>
           </div>
+
+          <p className="mt-3 max-w-3xl break-words text-white/80">{m.desc}</p>
 
           {done ? (
             <div className="rise py-8">
@@ -119,6 +124,9 @@ function ModuleRunner({ moduleId }: { moduleId: string }) {
             <div key={s.id} className="rise">
               <p className="mt-8 font-mono text-sm text-white/60">{s.where}</p>
               <h1 className="mt-2 max-w-3xl font-display text-3xl font-semibold leading-tight min-[900px]:text-5xl">{s.q}</h1>
+              {video && <iframe className="mt-6 aspect-video w-full max-w-3xl rounded-xl border-0"
+                src={video} title={`Video de la situación: ${s.where}`} loading="lazy"
+                referrerPolicy="strict-origin-when-cross-origin" allowFullScreen />}
               <p className="mt-8 font-mono text-[0.7rem] uppercase tracking-[0.18em] text-signal">1 · Toma una decisión</p>
               <div className="mt-3 grid gap-3 min-[900px]:grid-cols-2">
                 {s.opts.map((opt, n) => {

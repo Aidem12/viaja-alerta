@@ -1,6 +1,5 @@
 
 import { useSyncExternalStore } from 'react'
-import { seed } from './seed'
 
 // ============================================================
 // Tipos de datos
@@ -19,6 +18,7 @@ export type Situation = {
   where: string
   img: string
   q: string
+  youtubeUrl?: string | null
   opts: Opt[]
 }
 
@@ -89,6 +89,7 @@ export type Metrics = {
 }
 
 export type DB = {
+  contentVersion?: string
   site: {
     heroTitle: string
     heroText: string
@@ -126,7 +127,8 @@ function guestProgress(): Record<string, boolean> {
 }
 
 let db: DB = {
-  ...seed(),
+  site: { heroTitle: '', heroText: '' },
+  modules: [], situations: [], tips: [], posts: [],
   users: [],
   reports: [],
   session: null,
@@ -214,9 +216,9 @@ export async function api<T = unknown>(
       : JSON.stringify(body)
   })
 
-  const result = await response.json().catch(() => ({
-    error: 'Respuesta inesperada del servidor.'
-  }))
+  const result = await response.json().catch(() => {
+    throw new Error(`La API devolvió una respuesta inesperada (HTTP ${response.status}).`)
+  })
 
   if (!response.ok) {
     throw new Error(
@@ -246,21 +248,30 @@ export function errorNotice(error: unknown) {
 // ============================================================
 
 export async function reload() {
+  if (currentUser(db)?.role === 'admin') await flushAdminSave()
+  const revision = editNumber
   const next = await api<DB>('/state')
 
+  if (!Array.isArray(next?.situations) || !Array.isArray(next.modules) || !next.site) {
+    throw new Error('La API no devolvió los datos de la plataforma.')
+  }
   if (!next.session) {
     next.progress = {
       guest: guestProgress()
     }
   }
 
-  setDB(next)
-
+  // Una lectura iniciada antes de una edición no debe sustituir su borrador.
+  if (revision === editNumber || next.session !== db.session) setDB(next)
   return next
 }
 
 export async function bootstrap() {
   try {
+    const health = await api<{ database?: string }>('/health')
+    if (health?.database !== 'connected') {
+      throw new Error('La API activa no confirma una conexión a PostgreSQL. Revisa la versión del servicio en Render.')
+    }
     await reload()
     loaded = true
   } catch (error) {
@@ -325,6 +336,7 @@ export async function logIn(
 
 export async function logOut() {
   try {
+    if (currentUser(db)?.role === 'admin') await flushAdminSave()
     await api('/auth/logout', 'POST', {})
     await reload()
   } catch (error) {
@@ -452,6 +464,25 @@ let adminTimer: ReturnType<typeof setTimeout> | null = null
 
 // Mantiene el orden de las solicitudes administrativas.
 let adminSaveQueue: Promise<void> = Promise.resolve()
+let editNumber = 0
+let saveState: 'idle' | 'pending' | 'saving' | 'saved' | 'error' = 'idle'
+
+function setSaveState(state: typeof saveState) {
+  saveState = state
+  emit()
+}
+
+export const useAdminSaveState = () => useSyncExternalStore(
+  callback => { subs.add(callback); return () => { subs.delete(callback) } },
+  () => saveState
+)
+
+window.addEventListener('beforeunload', event => {
+  if (['pending', 'saving', 'error'].includes(saveState)) {
+    event.preventDefault()
+    event.returnValue = true
+  }
+})
 
 function adminSnapshot() {
   return {
@@ -468,22 +499,39 @@ function queueAdminSave(): Promise<void> {
   // Capturar una copia independiente para evitar que
   // futuras ediciones modifiquen esta solicitud.
   const snapshot = structuredClone(adminSnapshot())
+  const revision = editNumber
 
-  const task = adminSaveQueue
-    .catch(() => {
-      // Permitir nuevos guardados tras un error anterior.
-    })
-    .then(async () => {
-      await api(
-        '/admin/state',
-        'POST',
-        snapshot
-      )
-    })
-
-  adminSaveQueue = task
-
+  const task = adminSaveQueue.then(async () => {
+    if (revision === editNumber) setSaveState('saving')
+    try {
+      const result = await api<DB>('/admin/state', 'POST', { ...snapshot, contentVersion: db.contentVersion })
+      if (!Array.isArray(result?.situations) || !result.contentVersion || result.session !== db.session) {
+        throw new Error('La API no confirmó el guardado.')
+      }
+      db = { ...db, contentVersion: result.contentVersion }
+      if (revision === editNumber) {
+        setDB(result)
+        setSaveState('saved')
+      }
+    } catch (error) {
+      if (revision === editNumber) setSaveState('error')
+      throw error
+    }
+  })
+  adminSaveQueue = task.catch(() => {})
   return task
+}
+
+export function flushAdminSave(): Promise<void> {
+  if (adminTimer) {
+    clearTimeout(adminTimer)
+    adminTimer = null
+  }
+  return saveState === 'pending' || saveState === 'error'
+    ? queueAdminSave()
+    : adminSaveQueue.then(() => {
+      if (saveState === 'error') throw new Error('Hay cambios pendientes de guardar.')
+    })
 }
 
 export function adminUpdate(fn: (d: DB) => void) {
@@ -497,6 +545,8 @@ export function adminUpdate(fn: (d: DB) => void) {
   const next = structuredClone(db)
 
   fn(next)
+  editNumber++
+  setSaveState('pending')
   setDB(next)
 
   // Reiniciar el temporizador de autoguardado.
@@ -507,15 +557,7 @@ export function adminUpdate(fn: (d: DB) => void) {
   adminTimer = setTimeout(() => {
     adminTimer = null
 
-    void queueAdminSave().catch(async error => {
-      errorNotice(error)
-
-      try {
-        await reload()
-      } catch (reloadError) {
-        errorNotice(reloadError)
-      }
-    })
+    void queueAdminSave().catch(errorNotice)
   }, 550)
 }
 
@@ -664,17 +706,7 @@ export async function deleteUser(
     )
   }
 
-  // Si existe un autoguardado pendiente, ejecutarlo
-  // antes de iniciar la eliminación.
-  if (adminTimer) {
-    clearTimeout(adminTimer)
-    adminTimer = null
-
-    await queueAdminSave()
-  }
-
-  // Esperar las solicitudes administrativas anteriores.
-  await adminSaveQueue
+  await flushAdminSave()
 
   // Solicitar la eliminación al backend PostgreSQL.
   await api(
@@ -699,17 +731,7 @@ async function deleteEducationalResource(
     throw new Error('Debes ser administrador.')
   }
 
-  // Ejecutar primero los cambios que aún esperan
-  // el autoguardado de 550 ms.
-  if (adminTimer) {
-    clearTimeout(adminTimer)
-    adminTimer = null
-
-    await queueAdminSave()
-  }
-
-  // Esperar otras sincronizaciones ya iniciadas.
-  await adminSaveQueue
+  await flushAdminSave()
 
   // Eliminar directamente desde PostgreSQL.
   await api(

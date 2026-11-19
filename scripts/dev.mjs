@@ -1,7 +1,7 @@
 import {spawn} from 'node:child_process';
-try { process.loadEnvFile('.env') } catch { /* configuración opcional */ }
+
 const children=[];
-for(const [name,args] of [['API',['server/index.mjs']],['WEB',['node_modules/vite/bin/vite.js','--host','0.0.0.0']]]){
+for(const [name,args] of [['API',['--env-file-if-exists=.env','--env-file-if-exists=.env.local','server/index.mjs']],['WEB',['node_modules/vite/bin/vite.js','--host','0.0.0.0']]]){
  const child=spawn(process.execPath,args,{stdio:'inherit',env:{...process.env,NODE_ENV:'development'}});
  child.on('exit',code=>{if(code!==0){console.error(`${name} terminó con código ${code}`);stop()}});children.push(child);
 }

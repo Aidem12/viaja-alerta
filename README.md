@@ -4,14 +4,15 @@
 
 - **Frontend:** React 19, TypeScript, Vite 8, Tailwind CSS 4, HTML y CSS responsivo.
 - **Backend:** Node.js 22+ y API HTTP JSON (sin dependencias de servidor externas).
-- **Persistencia:** archivo JSON transaccional por reemplazo atómico, bajo `server/data/db.json`, y evidencias en `server/data/evidence/`.
+- **Persistencia:** PostgreSQL de Neon mediante `pg`. El navegador consulta la API del mismo origen. Solo el progreso de invitados se guarda en localStorage.
 - **Autenticación:** cookies `HttpOnly; SameSite=Lax`, claves derivadas con `scrypt`, autorización por rol en el servidor, recuperación por token de un solo uso (modo de desarrollo).
 
 > **Estado:** prototipo funcional para desarrollo, prácticas y evaluación. No es una implementación institucional ni un sistema listo para manejar denuncias reales a gran escala. Antes de producción hacen falta auditoría de seguridad, política de datos, moderación, respaldo y base de datos transaccional multiusuario.
 
 ## Inicio rápido
 
-Necesitas **Node.js >= 22.12** y npm.
+Necesitas **Node.js >= 22.12** y npm. Configura `DATABASE_URL` en `.env.local` para desarrollo.
+En Render, utiliza un Web Service con `npm ci --include=dev && npm run build` y `npm start`, y conserva las credenciales en las variables del servicio. La API y el frontend se sirven desde el mismo origen. En la versión PostgreSQL, `GET /api/health` consulta la base y devuelve `database: "connected"`. Comprueba el commit desplegado si falta ese campo.
 
 ```bash
 npm install
@@ -58,13 +59,19 @@ El modo de desarrollo genera códigos temporales (15 minutos) y los muestra **so
 
 **Simulaciones contempladas:** Reporte ágil, Resguardo vulnerable, Distracción por audífonos y Tapón o empujones. Se reutilizaron los nueve escenarios educativos del prototipo, agrupados según el diagrama.
 
+### Migración de situaciones
+
+Antes de desplegar esta versión en Render, ejecuta `server/migrations/20261119_01_situations.sql` en una rama de desarrollo de Neon. El archivo añade un enlace de video nullable y permite índices de decisión superiores a siete. Incluye dos consultas para verificar el resultado. Para producción hace falta autorización. Conserva por separado cualquier contenido que solo esté guardado en la versión anterior del servicio.
+
 ## Desarrollo y pruebas
 
 ```bash
-npm run test:api   # pruebas de API (no requieren instalar dependencias)
+npm run test:educational  # integración HTTP con una base PostgreSQL local desechable
 npm run build      # comprueba tipos y genera dist/
 npm run start      # sirve frontend compilado y API, puerto 3001
 ```
+
+Para la prueba educativa, prepara una base local con el esquema de Viaja Alerta, una fila en `site_settings` y la migración aplicada. Configura `TEST_DATABASE_URL` (localhost, nombre `viaja_test_*`), `TEST_ADMIN_EMAIL` y `TEST_ADMIN_PASSWORD` de esa base de pruebas. El script levanta, reinicia y cierra su propia API. La prueba histórica `server/tests/api.test.mjs` presupone el antiguo almacenamiento de archivos.
 
 `npm run start` presupone que `dist/` existe; primero ejecuta `npm run build`.
 
@@ -73,10 +80,9 @@ npm run start      # sirve frontend compilado y API, puerto 3001
 ```text
 src/                  React, pantallas, simulaciones y estilos originales adaptados
 server/index.mjs      HTTP API, autorización de recursos y servidor estático
-server/core.mjs       Negocio, autenticación, permisos y persistencia
+server/pg-*.mjs       Acceso PostgreSQL, permisos y operaciones de negocio
 server/seed.json      Datos educativos iniciales, sin cuentas demo
 server/tests/         Pruebas de endpoints y roles
-server/data/          Datos y evidencias privadas (se crea al ejecutar; no se distribuye)
 scripts/              Arranque unificado de frontend y backend
 docs/                 Diagrama original y trazabilidad de requisitos
 referencia/           Archivo RAR original de Figma, solo para consulta
@@ -88,7 +94,6 @@ referencia/           Archivo RAR original de Figma, solo para consulta
 - La información de reportes y sus evidencias únicamente es visible para administración. No adjuntes imágenes sensibles o rostros reconocibles sin autorización.
 - Los reportes son orientativos, **no sustituyen una denuncia formal ni un servicio de emergencia**.
 - Los datos estadísticos de la página vienen del prototipo original. No se han verificado de forma independiente; deben contrastarse y citarse antes de la publicación institucional.
-- El almacenamiento JSON es apropiado para prueba local o demostración con pocos usuarios. Para producción se recomienda **PostgreSQL**, migraciones, backups, almacenamiento de archivos externo y límites de solicitudes por usuario.
 - Las fotografías de fondo provienen de URLs externas indicadas en el prototipo. Revisa licencias y disponibilidad antes de publicar.
 - No se envían correos reales en el flujo de recuperación. El token se emite por terminal **solo para desarrollo**.
 

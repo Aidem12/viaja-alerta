@@ -1,5 +1,6 @@
 
 import { useState } from 'react'
+import { youtubeEmbedUrl } from '../shared/youtube.mjs'
 import { PageHead } from './ui'
 import { P } from './data'
 
@@ -8,6 +9,8 @@ import {
   currentUser,
   uid,
   adminUpdate as update,
+  flushAdminSave,
+  useAdminSaveState,
   deleteUser,
   deleteModule,
   deleteSituation,
@@ -46,6 +49,7 @@ const TABS = [
 export function Admin() {
   const d = useDB()
   const user = currentUser(d)
+  const saveState = useAdminSaveState()
 
   const [tab, setTab] = useState<
     (typeof TABS)[number]
@@ -121,6 +125,13 @@ export function Admin() {
           ))}
         </div>
 
+        <div role="status" aria-live="polite" className="mt-4 text-sm text-mute">
+          {{ idle: '', pending: 'Cambios pendientes', saving: 'Guardando…', saved: 'Cambios guardados', error: 'Cambios sin guardar' }[saveState]}
+          {saveState === 'error' && <>
+            <button className="ml-3 underline" onClick={() => void flushAdminSave().catch(errorNotice)}>Reintentar guardado</button>
+            <button className="ml-3 underline" onClick={() => window.location.reload()}>Volver a cargar desde el servidor</button>
+          </>}
+        </div>
         <div className="mt-8">
           {tab === 'Usuarios' && <Users />}
           {tab === 'Módulos' && <Modules />}
@@ -388,6 +399,15 @@ function Situations() {
               />
             </div>
 
+            <label className="mt-4 block text-sm font-semibold">
+              Enlace de YouTube (opcional)
+              <input className={inp + ' mt-1'} type="url" value={s.youtubeUrl ?? ''}
+                aria-invalid={Boolean(s.youtubeUrl && !youtubeEmbedUrl(s.youtubeUrl))}
+                onChange={e => edit(s.id, z => { z.youtubeUrl = e.target.value.trim() || null })} />
+            </label>
+            {s.youtubeUrl && !youtubeEmbedUrl(s.youtubeUrl) &&
+              <p className="mt-1 text-sm text-alert">Introduce un enlace de YouTube válido.</p>}
+
             <div className="mt-4 grid gap-4 min-[900px]:grid-cols-2">
               {s.opts.map((o, n) => (
                 <div
@@ -396,10 +416,11 @@ function Situations() {
                 >
                   <label className="flex items-center gap-2 text-sm font-semibold">
                     <input
-                      type="checkbox"
+                      type="radio"
+                      name={`correct-${s.id}`}
                       checked={o.good}
-                      onChange={e => edit(s.id, z => {
-                        z.opts[n].good = e.target.checked
+                      onChange={() => edit(s.id, z => {
+                        z.opts.forEach((option, index) => { option.good = index === n })
                       })}
                     />
 
@@ -410,6 +431,7 @@ function Situations() {
                     rows={2}
                     className={inp}
                     value={o.text}
+                    aria-label={`Decisión ${n + 1}`}
                     placeholder="Decisión"
                     onChange={e => edit(s.id, z => {
                       z.opts[n].text = e.target.value
@@ -420,6 +442,7 @@ function Situations() {
                     rows={2}
                     className={inp}
                     value={o.consequence}
+                    aria-label={`Consecuencia ${n + 1}`}
                     placeholder="Consecuencia"
                     onChange={e => edit(s.id, z => {
                       z.opts[n].consequence =
@@ -431,15 +454,26 @@ function Situations() {
                     rows={2}
                     className={inp}
                     value={o.feedback}
+                    aria-label={`Retroalimentación ${n + 1}`}
                     placeholder="Retroalimentación"
                     onChange={e => edit(s.id, z => {
                       z.opts[n].feedback =
                         e.target.value
                     })}
                   />
+                  <button className={del} disabled={s.opts.length <= 1}
+                    onClick={() => edit(s.id, draft => { draft.opts.splice(n, 1) })}>
+                    Eliminar decisión
+                  </button>
                 </div>
               ))}
             </div>
+            <button className={`${btn} mt-4 border border-rule bg-white`}
+              onClick={() => edit(s.id, draft => {
+                draft.opts.push({ text: '', good: false, consequence: '', feedback: '' })
+              })}>
+              Añadir decisión
+            </button>
 
             <button
               className={`${del} mt-4`}
